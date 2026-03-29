@@ -1,6 +1,9 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
+
+// Declare chrome if it's not available (e.g., in a testing environment)
+declare const chrome: any;
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ModeToggle } from "./components/mode-toggle";
 import PromptList from "./components/prompt-list";
@@ -10,7 +13,7 @@ import Settings from "./components/settings";
 import SearchBar from "./components/search-bar";
 import Help from "./components/help";
 import ImportExport from "./components/import-export";
-import type { Prompt, StorageType } from "./types";
+import type { Prompt, StorageType, SyncStatus } from "./types";
 import {
   getPrompts,
   savePrompts,
@@ -51,7 +54,7 @@ function App() {
   const [storageType, setStorageType] = useState<StorageType>("local");
   const [isLoading, setIsLoading] = useState(true);
   const [notionConnected, setNotionConnected] = useState(false);
-  const [syncStatus, setSyncStatus] = useState({
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>({
     lastSynced: null,
     inProgress: false,
     error: null,
@@ -60,11 +63,10 @@ function App() {
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [availableTags, setAvailableTags] = useState<string[]>([]);
   const [autoSync, setAutoSync] = useState(false);
-  const [useRedesignedUI, setUseRedesignedUI] = useState(true); // Set to true to use the redesigned UI
+  const [useRedesignedUI] = useState(true); // Set to true to use the redesigned UI
   const [activeTab, setActiveTab] = useState("prompts");
   const { toast } = useToast();
   const [addPromptInitialContent, setAddPromptInitialContent] = useState("");
-  const addPromptOpenedRef = useRef(false);
 
   // Load prompts and settings
   useEffect(() => {
@@ -114,7 +116,7 @@ function App() {
   }, [searchQuery, selectedTags, prompts]);
 
   useEffect(() => {
-    chrome.storage?.local.get(["tempPrompt"], (result) => {
+    chrome.storage?.local.get(["tempPrompt"], (result: { tempPrompt?: string }) => {
       if (result.tempPrompt) {
         setAddPromptInitialContent(result.tempPrompt);
         chrome.storage.local.remove("tempPrompt");
@@ -126,8 +128,12 @@ function App() {
   }, [activeTab]);
 
   const handleAddPrompt = async (newPrompt: Prompt) => {
+    console.log("[PromptManager] Adding new prompt:", newPrompt.title);
+
     try {
       const updatedPrompts = [...prompts, newPrompt];
+      console.log(`[PromptManager] Total prompts after add: ${updatedPrompts.length}`);
+
       setPrompts(updatedPrompts);
       await savePrompts(updatedPrompts, storageType);
 
@@ -144,19 +150,35 @@ function App() {
         description: "Your prompt has been saved successfully.",
       });
 
+      // Clean up temp prompt from context menu if it exists
+      chrome.storage?.local.remove(["tempPrompt"]);
+
       if (storageType === "notion" && autoSync) await handleSync();
 
       // Switch back to prompts tab after adding
       if (useRedesignedUI) {
         setActiveTab("prompts");
       } else {
-        document.querySelector('[value="prompts"]')?.click();
+        (document.querySelector('[value="prompts"]') as HTMLElement)?.click();
       }
     } catch (error) {
-      console.error("Failed to save prompt:", error);
+      console.error("[PromptManager] Failed to save prompt:", error);
+
+      // More specific error messages
+      let errorMessage = "There was a problem saving your prompt.";
+      if (error instanceof Error) {
+        if (error.message.includes("QUOTA_BYTES_PER_ITEM")) {
+          errorMessage = "Storage quota exceeded. Try removing some prompts or switch to local storage.";
+        } else if (error.message.includes("QUOTA_BYTES")) {
+          errorMessage = "Chrome sync storage limit reached (5MB). Try switching to local storage.";
+        } else {
+          errorMessage = `Save failed: ${error.message}`;
+        }
+      }
+
       toast({
         title: "Error saving prompt",
-        description: "There was a problem saving your prompt.",
+        description: errorMessage,
         variant: "destructive",
       });
       setPrompts(prompts); // Revert on error
@@ -372,7 +394,7 @@ function App() {
     if (useRedesignedUI) {
       setActiveTab("add");
     } else {
-      document.querySelector('[value="add"]')?.click();
+      (document.querySelector('[value="add"]') as HTMLElement)?.click();
     }
   };
 
@@ -380,9 +402,9 @@ function App() {
     if (useRedesignedUI) {
       setActiveTab("settings");
     } else {
-      document.querySelector('[value="settings"]')?.click();
+      (document.querySelector('[value="settings"]') as HTMLElement)?.click();
     }
-  }
+  };
   if (isLoading) {
     return (
       <div className="flex flex-col h-full bg-background">
@@ -433,7 +455,7 @@ function App() {
                 <X className="w-5 h-5" />
               </Button>
             </header>
-            <div className="flex-1 p-1 overflow-y-auto bg-gray-100">
+            <div className="flex-1 p-1 overflow-y-auto bg-muted/30 dark:bg-background">
               <AddPrompt
                 onAdd={handleAddPrompt}
                 availableTags={availableTags}
@@ -455,7 +477,7 @@ function App() {
                 <X className="w-5 h-5" />
               </Button>
             </header>
-            <div className="flex-1 p-1 overflow-y-auto bg-gray-100">
+            <div className="flex-1 p-1 overflow-y-auto bg-muted/30 dark:bg-background">
               <Settings
                 storageType={storageType}
                 notionConnected={notionConnected}
@@ -463,7 +485,8 @@ function App() {
                 syncStatus={syncStatus}
                 autoSync={autoSync}
                 onAutoSyncChange={handleAutoSyncChange}
-                onSyncNow={handleSync}
+                prompts={prompts}
+                onImport={handleImportPrompts}
               />
             </div>
           </div>
@@ -615,7 +638,7 @@ function App() {
                       variant="default"
                       className="gap-2 mt-6 transition-all duration-300 bg-primary hover:bg-primary/90"
                       onClick={() =>
-                        document.querySelector('[value="add"]')?.click()
+                        (document.querySelector('[value="add"]') as HTMLElement)?.click()
                       }
                     >
                       <Plus className="w-4 h-4" />
@@ -661,7 +684,8 @@ function App() {
                   syncStatus={syncStatus}
                   autoSync={autoSync}
                   onAutoSyncChange={handleAutoSyncChange}
-                  onSyncNow={handleSync}
+                  prompts={prompts}
+                  onImport={handleImportPrompts}
                 />
               </div>
             </ScrollArea>
